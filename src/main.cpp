@@ -2,7 +2,8 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
-#include <Geode/utils/string.hpp>
+#include <asp/fs/std.hpp>
+#include <filesystem>
 #include <fstream>
 
 using namespace geode::prelude;
@@ -15,20 +16,20 @@ static Mode g_mode = Mode::Off;
 static size_t g_next = 0;
 static bool g_injecting = false;
 
-static std::filesystem::path macroPath() {
+static asp::fs::Path macroPath() {
     auto id = PlayLayer::get()->m_level->m_levelID.value();
     return Mod::get()->getSaveDir() / fmt::format("{}.txt", id);
 }
 
 static void save() {
-    std::ofstream out(macroPath());
+    std::ofstream out(macroPath().toStdPath());
     for (auto& i : g_inputs)
         out << i.tick << ' ' << i.button << ' ' << i.down << ' ' << i.p1 << '\n';
 }
 
 static void load() {
     g_inputs.clear();
-    std::ifstream in(macroPath());
+    std::ifstream in(macroPath().toStdPath());
     Input i;
     while (in >> i.tick >> i.button >> i.down >> i.p1) g_inputs.push_back(i);
 }
@@ -36,8 +37,8 @@ static void load() {
 static void playClick(bool down) {
     if (!Mod::get()->getSettingValue<bool>("click-sounds")) return;
     auto file = Mod::get()->getConfigDir() / (down ? "click.wav" : "release.wav");
-    if (std::filesystem::exists(file))
-        FMODAudioEngine::sharedEngine()->playEffect(utils::string::pathToString(file));
+    if (file.exists())
+        FMODAudioEngine::sharedEngine()->playEffect(file.string());
 }
 
 class $modify(GJBaseGameLayer) {
@@ -51,7 +52,7 @@ class $modify(GJBaseGameLayer) {
         if (!inLevel) return;
 
         if (g_mode == Mode::Record)
-        g_inputs.push_back({ static_cast<int>(m_gameState.m_currentProgress), button, down, p1 });
+            g_inputs.push_back({ static_cast<int>(m_gameState.m_currentProgress), button, down, p1 });
         if (button == 1) playClick(down);
     }
 
