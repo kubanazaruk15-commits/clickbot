@@ -51,7 +51,7 @@ class $modify(GJBaseGameLayer) {
         if (!inLevel) return;
 
         if (g_mode == Mode::Record)
-            g_inputs.push_back({ m_gameState.m_currentProgress, button, down, p1 });
+        g_inputs.push_back({ static_cast<int>(m_gameState.m_currentProgress), button, down, p1 });
         if (button == 1) playClick(down);
     }
 
