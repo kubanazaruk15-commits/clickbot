@@ -1,4 +1,10 @@
 #include <Geode/Geode.hpp>
+#include <Geode/loader/SettingV3.hpp>
+#include <Geode/ui/GeodeUI.hpp>
+#include <Geode/ui/Popup.hpp>
+#include <algorithm>
+#include <Geode/ui/TextInput.hpp>
+#include <Geode/utils/file.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
@@ -15,21 +21,40 @@ static std::vector<Input> g_inputs;
 static Mode g_mode = Mode::Off;
 static size_t g_next = 0;
 static bool g_injecting = false;
+static std::string g_name = "macro1";
 
-static asp::fs::Path macroPath() {
-    auto id = PlayLayer::get()->m_level->m_levelID.value();
-    return Mod::get()->getSaveDir() / fmt::format("{}.txt", id);
+static std::filesystem::path macroDir() {
+    auto dir = (Mod::get()->getSaveDir() / "macros").toStdPath().unwrapOrDefault();
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+static std::filesystem::path macroPath() {
+    return macroDir() / (g_name + ".txt");
+}
+
+static std::vector<std::string> listMacros() {
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (auto& e : std::filesystem::directory_iterator(macroDir(), ec)) {
+        if (e.path().extension() != ".txt") continue;
+        auto u = e.path().stem().u8string();
+        names.emplace_back(u.begin(), u.end());
+    }
+    std::sort(names.begin(), names.end());
+    return names;
 }
 
 static void save() {
-   std::ofstream out(macroPath().toStdPath().unwrapOrDefault());
+    std::ofstream out(macroPath());
     for (auto& i : g_inputs)
         out << i.tick << ' ' << i.button << ' ' << i.down << ' ' << i.p1 << '\n';
 }
 
 static void load() {
     g_inputs.clear();
-    std::ifstream in(macroPath().toStdPath().unwrapOrDefault());
+    std::ifstream in(macroPath());
     Input i;
     while (in >> i.tick >> i.button >> i.down >> i.p1) g_inputs.push_back(i);
 }
@@ -94,54 +119,176 @@ class $modify(PlayLayer) {
     }
 };
 
+static void say(std::string const& text) {
+    Notification::create(text)->show();
+}
+
+static void startMode(Mode mode) {
+    auto pl = PlayLayer::get();
+    if (!pl) return say("Najpierw wejdz na poziom");
+    if (g_mode == Mode::Record) save();
+    g_mode = Mode::Off;
+    if (mode == Mode::Play) {
+        load();
+        if (g_inputs.empty()) return say("Macro " + g_name + " jest puste");
+    } else {
+        g_inputs.clear();
+    }
+    if (auto pause = CCDirector::get()->getRunningScene()->getChildByType<PauseLayer>(0))
+        pause->onResume(nullptr);
+    g_mode = mode;
+    g_next = 0;
+    pl->resetLevelFromStart();
+    say((mode == Mode::Play ? "Odtwarzanie: " : "Nagrywanie: ") + g_name);
+}
+
+static void stopBot() {
+    if (g_mode == Mode::Record) {
+        save();
+        say("Zapisano " + g_name);
+    } else {
+        say("Stop");
+    }
+    g_mode = Mode::Off;
+}
+
+static void toggleClicks() {
+    bool on = !Mod::get()->getSettingValue<bool>("click-sounds");
+    Mod::get()->setSettingValue("click-sounds", on);
+    say(on ? "Dzwieki: WL" : "Dzwieki: WYL");
+}
+
+class BotMenu : public Popup {
+protected:
+    TextInput* m_input = nullptr;
+
+    void addButton(char const* text, float x, float y, SEL_MenuHandler cb) {
+        auto spr = ButtonSprite::create(text);
+        spr->setScale(0.65f);
+        auto btn = CCMenuItemSpriteExtra::create(spr, this, cb);
+        m_buttonMenu->addChildAtPosition(btn, Anchor::BottomLeft, { x, y });
+    }
+
+    bool init() {
+        if (!Popup::init(340.f, 230.f)) return false;
+        this->setTitle("ClickBot");
+        m_input = TextInput::create(220.f, "nazwa macro");
+        m_input->setString(g_name);
+        m_mainLayer->addChildAtPosition(m_input, Anchor::BottomLeft, { 170.f, 170.f });
+        addButton("<", 30.f, 170.f, menu_selector(BotMenu::onPrev));
+        addButton(">", 310.f, 170.f, menu_selector(BotMenu::onNext));
+        addButton("Nagraj", 65.f, 125.f, menu_selector(BotMenu::onRecord));
+        addButton("Odtworz", 170.f, 125.f, menu_selector(BotMenu::onPlay));
+        addButton("Stop", 270.f, 125.f, menu_selector(BotMenu::onStop));
+        addButton("Usun", 65.f, 80.f, menu_selector(BotMenu::onDelete));
+        addButton("Folder makr", 220.f, 80.f, menu_selector(BotMenu::onFolder));
+        addButton("Dzwieki", 90.f, 35.f, menu_selector(BotMenu::onSounds));
+        addButton("Klawisze", 245.f, 35.f, menu_selector(BotMenu::onKeys));
+        return true;
+    }
+
+    // bierze nazwe z pola, zostawia tylko bezpieczne znaki
+    void readName() {
+        std::string raw{ m_input->getString() };
+        std::string clean;
+        for (unsigned char c : raw)
+            if (std::isalnum(c) || c == '_' || c == '-') clean += c;
+        if (!clean.empty() && clean != g_name) {
+            if (g_mode == Mode::Record) save();
+            g_mode = Mode::Off;
+            g_name = clean;
+        }
+    }
+
+    void step(int dir) {
+        readName();
+        auto names = listMacros();
+        if (names.empty()) return say("Brak zapisanych makr");
+        int n = names.size();
+        auto it = std::find(names.begin(), names.end(), g_name);
+        int i = it == names.end() ? 0 : (it - names.begin() + dir + n) % n;
+        if (g_mode == Mode::Record) save();
+        g_mode = Mode::Off;
+        g_name = names[i];
+        m_input->setString(g_name);
+    }
+
+    void run(Mode mode) {
+        readName();
+        this->onClose(nullptr);
+        startMode(mode);
+    }
+
+    void onPrev(CCObject*) { step(-1); }
+    void onNext(CCObject*) { step(1); }
+    void onRecord(CCObject*) { run(Mode::Record); }
+    void onPlay(CCObject*) { run(Mode::Play); }
+    void onStop(CCObject*) { stopBot(); }
+    void onSounds(CCObject*) { toggleClicks(); }
+    void onKeys(CCObject*) { openSettingsPopup(Mod::get()); }
+    void onFolder(CCObject*) {
+        macroDir();
+        utils::file::openFolder(Mod::get()->getSaveDir() / "macros");
+    }
+    void onDelete(CCObject*) {
+        readName();
+        createQuickPopup("Usun", "Usunac macro " + g_name + "?", "Nie", "Tak", [](auto, bool yes) {
+            if (!yes) return;
+            std::error_code ec;
+            g_mode = Mode::Off;
+            std::filesystem::remove(macroPath(), ec);
+            say("Usunieto " + g_name);
+        });
+    }
+
+public:
+    static void toggle() {
+        auto scene = CCDirector::get()->getRunningScene();
+        if (auto old = static_cast<BotMenu*>(scene->getChildByID("clickbot-menu"))) {
+            old->onClose(nullptr);
+            return;
+        }
+        // w trakcie gry najpierw pauza, zeby byl kursor
+        auto pl = PlayLayer::get();
+        if (pl && !pl->m_isPaused) pl->pauseGame(false);
+        auto menu = new BotMenu();
+        if (menu->init()) {
+            menu->autorelease();
+            menu->setID("clickbot-menu");
+            menu->show();
+        } else {
+            delete menu;
+        }
+    }
+};
+
+static void bindKey(char const* setting, void (*action)()) {
+    listenForKeybindSettingPresses(setting, [action](Keybind const&, bool down, bool repeat, double) {
+        if (down && !repeat) action();
+    });
+}
+
+$on_mod(Loaded) {
+    bindKey("key-menu", [] { BotMenu::toggle(); });
+    bindKey("key-record", [] { if (PlayLayer::get()) startMode(Mode::Record); });
+    bindKey("key-play", [] { if (PlayLayer::get()) startMode(Mode::Play); });
+    bindKey("key-stop", [] { if (PlayLayer::get()) stopBot(); });
+    bindKey("key-clicks", [] { toggleClicks(); });
+}
+
+// przycisk w pauzie (dla grajacych bez klawiatury)
 class $modify(BotPause, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
         auto menu = CCMenu::create();
-        auto size = CCDirector::get()->getWinSize();
-        menu->setPosition({ 45.f, size.height / 2 });
-        float y = 30.f;
-        auto add = [&](char const* text, SEL_MenuHandler cb) {
-            auto spr = ButtonSprite::create(text);
-            spr->setScale(0.6f);
-            auto btn = CCMenuItemSpriteExtra::create(spr, this, cb);
-            btn->setPosition({ 0.f, y });
-            y -= 30.f;
-            menu->addChild(btn);
-        };
-        add("Nagraj", menu_selector(BotPause::onRecord));
-        add("Odtworz", menu_selector(BotPause::onPlay));
-        add("Stop", menu_selector(BotPause::onStop));
+        menu->setPosition({ 45.f, CCDirector::get()->getWinSize().height / 2 });
+        auto spr = ButtonSprite::create("ClickBot");
+        spr->setScale(0.6f);
+        menu->addChild(CCMenuItemSpriteExtra::create(spr, this, menu_selector(BotPause::onBot)));
         this->addChild(menu, 100);
     }
 
-    void restart(Mode mode) {
-        g_mode = mode;
-        g_next = 0;
-        auto pl = PlayLayer::get();
-        this->onResume(nullptr);
-        pl->resetLevelFromStart();
-    }
-
-    void onRecord(CCObject*) {
-        g_inputs.clear();
-        restart(Mode::Record);
-    }
-
-    void onPlay(CCObject*) {
-        load();
-        if (g_inputs.empty()) {
-            Notification::create("Brak macro dla tego poziomu")->show();
-            return;
-        }
-        restart(Mode::Play);
-    }
-
-    void onStop(CCObject*) {
-        if (g_mode == Mode::Record) {
-            save();
-            Notification::create("Macro zapisane")->show();
-        }
-        g_mode = Mode::Off;
+    void onBot(CCObject*) {
+        BotMenu::toggle();
     }
 };
