@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <gdr/gdr.hpp>
 #include <iterator>
+#include <nlohmann/json.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/utils/file.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -23,6 +24,7 @@ static std::vector<Input> g_inputs;
 static Mode g_mode = Mode::Off;
 static size_t g_next = 0;
 static bool g_injecting = false;
+static bool g_imported = false; // macro z innego bota
 static std::string g_name = "macro1";
 
 static std::filesystem::path macroDir() {
@@ -41,7 +43,7 @@ static std::vector<std::string> listMacros() {
     std::error_code ec;
     for (auto& e : std::filesystem::directory_iterator(macroDir(), ec)) {
         auto ext = e.path().extension();
-        if (ext != ".txt" && ext != ".gdr2") continue;
+        if (ext != ".txt" && ext != ".gdr2" && ext != ".gdr") continue;
         auto u = e.path().stem().u8string();
         names.emplace_back(u.begin(), u.end());
     }
@@ -77,11 +79,43 @@ static void loadGdr2(std::filesystem::path const& path) {
     });
 }
 
+// stary format GDR: MessagePack albo JSON
+static void loadGdr(std::filesystem::path const& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::string data{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+    if (data.empty()) return;
+    try {
+        auto json = data[0] == '{'
+            ? nlohmann::json::parse(data)
+            : nlohmann::json::from_msgpack(data);
+        double rate = json.value("framerate", 240.0);
+        double scale = rate > 0 ? 240.0 / rate : 1.0;
+        for (auto& i : json.at("inputs")) {
+            int button = i.value("btn", 1);
+            g_inputs.push_back({
+                static_cast<int>(i.at("frame").get<double>() * scale + 0.5),
+                button == 0 ? 1 : button,
+                i.value("down", false),
+                !i.value("2p", false)
+            });
+        }
+    } catch (std::exception const& e) {
+        log::warn("zly plik gdr: {}", e.what());
+        g_inputs.clear();
+    }
+}
+
 static void load() {
     g_inputs.clear();
-    auto gdr2 = macroDir() / (g_name + ".gdr2");
-    if (!std::filesystem::exists(macroPath()) && std::filesystem::exists(gdr2))
-        return loadGdr2(gdr2);
+    g_imported = false;
+    auto gdr = macroDir() / (g_name + ".gdr");
+    if (!std::filesystem::exists(macroPath())) {
+        g_imported = true;
+        auto gdr2 = macroDir() / (g_name + ".gdr2");
+        if (std::filesystem::exists(gdr2)) return loadGdr2(gdr2);
+        if (std::filesystem::exists(gdr)) return loadGdr(gdr);
+        g_imported = false;
+    }
     std::ifstream in(macroPath());
     Input i;
     while (in >> i.tick >> i.button >> i.down >> i.p1) g_inputs.push_back(i);
@@ -94,7 +128,7 @@ static void playClick(bool down) {
         FMODAudioEngine::sharedEngine()->playEffect(file.string());
 }
 
-class $modify(GJBaseGameLayer) {
+class $modify(BotLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool p1) {
         auto pl = PlayLayer::get();
         bool inLevel = pl && static_cast<GJBaseGameLayer*>(pl) == this;
@@ -109,10 +143,16 @@ class $modify(GJBaseGameLayer) {
         if (button == 1) playClick(down);
     }
 
+    // obce boty licza klatki od czasu poziomu (240 na sekunde)
+    int playTick() {
+        if (g_imported) return static_cast<int>(m_gameState.m_levelTime * 240.0 + 0.5);
+        return static_cast<int>(m_gameState.m_currentProgress);
+    }
+
     void processCommands(float dt, bool halfTick, bool lastTick) {
         auto pl = PlayLayer::get();
         if (g_mode == Mode::Play && pl && static_cast<GJBaseGameLayer*>(pl) == this) {
-            while (g_next < g_inputs.size() && g_inputs[g_next].tick <= m_gameState.m_currentProgress) {
+            while (g_next < g_inputs.size() && g_inputs[g_next].tick <= this->playTick()) {
                 auto i = g_inputs[g_next++];
                 g_injecting = true;
                 this->handleButton(i.down, i.button, i.p1);
@@ -126,7 +166,9 @@ class $modify(GJBaseGameLayer) {
 class $modify(PlayLayer) {
     void resetLevel() {
         PlayLayer::resetLevel();
-        int now = m_gameState.m_currentProgress;
+        int now = g_mode == Mode::Play && g_imported
+            ? static_cast<int>(m_gameState.m_levelTime * 240.0 + 0.5)
+            : static_cast<int>(m_gameState.m_currentProgress);
         // tryb praktyki: kasujemy wszystko po checkpoincie
         if (g_mode == Mode::Record)
             std::erase_if(g_inputs, [now](Input const& i) { return i.tick >= now; });
@@ -266,6 +308,7 @@ protected:
             g_mode = Mode::Off;
             std::filesystem::remove(macroPath(), ec);
             std::filesystem::remove(macroDir() / (g_name + ".gdr2"), ec);
+            std::filesystem::remove(macroDir() / (g_name + ".gdr"), ec);
             say("Usunieto " + g_name);
         });
     }
