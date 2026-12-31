@@ -24,6 +24,7 @@ static std::vector<Input> g_inputs;
 static Mode g_mode = Mode::Off;
 static size_t g_next = 0;
 static bool g_injecting = false;
+static bool g_resetting = false;
 static bool g_imported = false; // macro z innego bota
 static std::string g_name = "macro1";
 
@@ -133,10 +134,10 @@ class $modify(BotLayer, GJBaseGameLayer) {
         auto pl = PlayLayer::get();
         bool inLevel = pl && static_cast<GJBaseGameLayer*>(pl) == this;
         // podczas odtwarzania ignorujemy gracza
-        if (inLevel && g_mode == Mode::Play && !g_injecting) return;
+        if (inLevel && g_mode == Mode::Play && !g_injecting && !g_resetting) return;
 
         GJBaseGameLayer::handleButton(down, button, p1);
-        if (!inLevel) return;
+        if (!inLevel || g_resetting) return;
 
         if (g_mode == Mode::Record)
             g_inputs.push_back({ static_cast<int>(m_gameState.m_currentProgress), button, down, p1 });
@@ -157,6 +158,9 @@ class $modify(BotLayer, GJBaseGameLayer) {
                 g_injecting = true;
                 this->handleButton(i.down, i.button, i.p1);
                 g_injecting = false;
+                // klawisz "na pokaz" dla licznika CPS, sama gra go ignoruje
+                auto key = i.button == 2 ? KEY_A : i.button == 3 ? KEY_D : KEY_Space;
+                CCDirector::get()->getKeyboardDispatcher()->dispatchKeyboardMSG(key, i.down, false, 0.0);
             }
         }
         GJBaseGameLayer::processCommands(dt, halfTick, lastTick);
@@ -165,7 +169,10 @@ class $modify(BotLayer, GJBaseGameLayer) {
 
 class $modify(PlayLayer) {
     void resetLevel() {
+        // puszczenie przyciskow przy restarcie musi przejsc
+        g_resetting = true;
         PlayLayer::resetLevel();
+        g_resetting = false;
         int now = g_mode == Mode::Play && g_imported
             ? static_cast<int>(m_gameState.m_levelTime * 240.0 + 0.5)
             : static_cast<int>(m_gameState.m_currentProgress);
