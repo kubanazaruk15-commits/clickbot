@@ -239,28 +239,58 @@ class BotMenu : public Popup {
 protected:
     TextInput* m_input = nullptr;
 
-    void addButton(char const* text, float x, float y, SEL_MenuHandler cb) {
-        auto spr = ButtonSprite::create(text);
-        spr->setScale(0.65f);
-        auto btn = CCMenuItemSpriteExtra::create(spr, this, cb);
+    CCLabelBMFont* m_sounds = nullptr;
+
+    // wiersz-przycisk w kolumnie
+    CCLabelBMFont* addRow(char const* text, float x, float y, SEL_MenuHandler cb) {
+        auto label = CCLabelBMFont::create(text, "bigFont.fnt");
+        label->setScale(0.4f);
+        auto btn = CCMenuItemSpriteExtra::create(label, this, cb);
         m_buttonMenu->addChildAtPosition(btn, Anchor::BottomLeft, { x, y });
+        return label;
+    }
+
+    void addColumn(char const* title, float x) {
+        auto body = CCLayerColor::create(ccc4(18, 18, 22, 235), 130.f, 180.f);
+        body->setPosition({ x - 65.f, 15.f });
+        m_mainLayer->addChild(body, -1);
+        auto bar = CCLayerColor::create(ccc4(110, 60, 220, 255), 130.f, 24.f);
+        bar->setPosition({ x - 65.f, 171.f });
+        m_mainLayer->addChild(bar, -1);
+        auto label = CCLabelBMFont::create(title, "bigFont.fnt");
+        label->setScale(0.45f);
+        label->setPosition({ x, 183.f });
+        m_mainLayer->addChild(label);
+    }
+
+    void updateSounds() {
+        bool on = Mod::get()->getSettingValue<bool>("click-sounds");
+        m_sounds->setString(on ? "Dzwieki: WL" : "Dzwieki: WYL");
+        m_sounds->setColor(on ? ccc3(120, 255, 140) : ccc3(255, 120, 120));
     }
 
     bool init() {
-        if (!Popup::init(340.f, 230.f)) return false;
-        this->setTitle("ClickBot");
-        m_input = TextInput::create(220.f, "nazwa macro");
+        if (!Popup::init(420.f, 220.f)) return false;
+        m_bgSprite->setVisible(false);
+        addColumn("Macro", 75.f);
+        addColumn("Bot", 210.f);
+        addColumn("Opcje", 345.f);
+
+        m_input = TextInput::create(115.f, "nazwa");
         m_input->setString(g_name);
-        m_mainLayer->addChildAtPosition(m_input, Anchor::BottomLeft, { 170.f, 170.f });
-        addButton("<", 30.f, 170.f, menu_selector(BotMenu::onPrev));
-        addButton(">", 310.f, 170.f, menu_selector(BotMenu::onNext));
-        addButton("Nagraj", 65.f, 125.f, menu_selector(BotMenu::onRecord));
-        addButton("Odtworz", 170.f, 125.f, menu_selector(BotMenu::onPlay));
-        addButton("Stop", 270.f, 125.f, menu_selector(BotMenu::onStop));
-        addButton("Usun", 65.f, 80.f, menu_selector(BotMenu::onDelete));
-        addButton("Folder makr", 220.f, 80.f, menu_selector(BotMenu::onFolder));
-        addButton("Dzwieki", 90.f, 35.f, menu_selector(BotMenu::onSounds));
-        addButton("Klawisze", 245.f, 35.f, menu_selector(BotMenu::onKeys));
+        m_mainLayer->addChildAtPosition(m_input, Anchor::BottomLeft, { 75.f, 145.f });
+        addRow("< Poprzednie", 75.f, 110.f, menu_selector(BotMenu::onPrev));
+        addRow("Nastepne >", 75.f, 80.f, menu_selector(BotMenu::onNext));
+        addRow("Folder makr", 75.f, 50.f, menu_selector(BotMenu::onFolder));
+
+        addRow("Nagraj", 210.f, 145.f, menu_selector(BotMenu::onRecord));
+        addRow("Odtworz", 210.f, 110.f, menu_selector(BotMenu::onPlay));
+        addRow("Stop", 210.f, 80.f, menu_selector(BotMenu::onStop));
+        addRow("Usun", 210.f, 50.f, menu_selector(BotMenu::onDelete));
+
+        m_sounds = addRow("Dzwieki", 345.f, 145.f, menu_selector(BotMenu::onSounds));
+        addRow("Klawisze", 345.f, 110.f, menu_selector(BotMenu::onKeys));
+        updateSounds();
         return true;
     }
 
@@ -301,7 +331,7 @@ protected:
     void onRecord(CCObject*) { run(Mode::Record); }
     void onPlay(CCObject*) { run(Mode::Play); }
     void onStop(CCObject*) { stopBot(); }
-    void onSounds(CCObject*) { toggleClicks(); }
+    void onSounds(CCObject*) { toggleClicks(); updateSounds(); }
     void onKeys(CCObject*) { openSettingsPopup(Mod::get()); }
     void onFolder(CCObject*) {
         macroDir();
