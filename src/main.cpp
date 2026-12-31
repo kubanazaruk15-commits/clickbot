@@ -216,16 +216,11 @@ static void startMode(Mode mode) {
     g_mode = mode;
     g_next = 0;
     pl->resetLevelFromStart();
-    say((mode == Mode::Play ? "Odtwarzanie: " : "Nagrywanie: ") + g_name);
+    if (mode == Mode::Record) say("Nagrywanie: " + g_name);
 }
 
 static void stopBot() {
-    if (g_mode == Mode::Record) {
-        save();
-        say("Zapisano " + g_name);
-    } else {
-        say("Stop");
-    }
+    if (g_mode == Mode::Record) save();
     g_mode = Mode::Off;
 }
 
