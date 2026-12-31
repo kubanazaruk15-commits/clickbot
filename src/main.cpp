@@ -22,14 +22,14 @@ static asp::fs::Path macroPath() {
 }
 
 static void save() {
-    std::ofstream out(macroPath().toStdPath());
+   std::ofstream out(macroPath().toStdPath().unwrapOrDefault());
     for (auto& i : g_inputs)
         out << i.tick << ' ' << i.button << ' ' << i.down << ' ' << i.p1 << '\n';
 }
 
 static void load() {
     g_inputs.clear();
-    std::ifstream in(macroPath().toStdPath());
+    std::ifstream in(macroPath().toStdPath().unwrapOrDefault());
     Input i;
     while (in >> i.tick >> i.button >> i.down >> i.p1) g_inputs.push_back(i);
 }
