@@ -6,7 +6,7 @@
   },
   "id": "local.clickbot",
   "name": "ClickBot",
-  "version": "v1.1.0",
+  "version": "v1.2.0",
   "developer": "local",
   "description": "Nagrywanie i odtwarzanie macro z dzwiekami klikania.",
   "settings": {
