@@ -3,6 +3,8 @@
 #include <Geode/ui/GeodeUI.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <algorithm>
+#include <gdr/gdr.hpp>
+#include <iterator>
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/utils/file.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -38,11 +40,13 @@ static std::vector<std::string> listMacros() {
     std::vector<std::string> names;
     std::error_code ec;
     for (auto& e : std::filesystem::directory_iterator(macroDir(), ec)) {
-        if (e.path().extension() != ".txt") continue;
+        auto ext = e.path().extension();
+        if (ext != ".txt" && ext != ".gdr2") continue;
         auto u = e.path().stem().u8string();
         names.emplace_back(u.begin(), u.end());
     }
     std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
     return names;
 }
 
@@ -52,8 +56,32 @@ static void save() {
         out << i.tick << ' ' << i.button << ' ' << i.down << ' ' << i.p1 << '\n';
 }
 
+struct GdrMacro : gdr::Replay<GdrMacro, gdr::Input<>> {
+    GdrMacro() : Replay("ClickBot", 1) {}
+};
+
+static void loadGdr2(std::filesystem::path const& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::vector<uint8_t> data{ std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+    auto result = GdrMacro::importData(data);
+    if (result.isErr()) return;
+    auto replay = std::move(result).unwrap();
+    // nasze makra licza w 240 tickach na sekunde
+    double scale = replay.framerate > 0 ? 240.0 / replay.framerate : 1.0;
+    for (auto& i : replay.inputs) {
+        int button = i.button == 0 ? 1 : i.button;
+        g_inputs.push_back({ static_cast<int>(i.frame * scale + 0.5), button, i.down, !i.player2 });
+    }
+    std::stable_sort(g_inputs.begin(), g_inputs.end(), [](Input const& a, Input const& b) {
+        return a.tick < b.tick;
+    });
+}
+
 static void load() {
     g_inputs.clear();
+    auto gdr2 = macroDir() / (g_name + ".gdr2");
+    if (!std::filesystem::exists(macroPath()) && std::filesystem::exists(gdr2))
+        return loadGdr2(gdr2);
     std::ifstream in(macroPath());
     Input i;
     while (in >> i.tick >> i.button >> i.down >> i.p1) g_inputs.push_back(i);
@@ -237,6 +265,7 @@ protected:
             std::error_code ec;
             g_mode = Mode::Off;
             std::filesystem::remove(macroPath(), ec);
+            std::filesystem::remove(macroDir() / (g_name + ".gdr2"), ec);
             say("Usunieto " + g_name);
         });
     }
@@ -275,20 +304,3 @@ $on_mod(Loaded) {
     bindKey("key-stop", [] { if (PlayLayer::get()) stopBot(); });
     bindKey("key-clicks", [] { toggleClicks(); });
 }
-
-// przycisk w pauzie (dla grajacych bez klawiatury)
-class $modify(BotPause, PauseLayer) {
-    void customSetup() {
-        PauseLayer::customSetup();
-        auto menu = CCMenu::create();
-        menu->setPosition({ 45.f, CCDirector::get()->getWinSize().height / 2 });
-        auto spr = ButtonSprite::create("ClickBot");
-        spr->setScale(0.6f);
-        menu->addChild(CCMenuItemSpriteExtra::create(spr, this, menu_selector(BotPause::onBot)));
-        this->addChild(menu, 100);
-    }
-
-    void onBot(CCObject*) {
-        BotMenu::toggle();
-    }
-};
