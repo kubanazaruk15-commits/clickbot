@@ -6,15 +6,10 @@
   },
   "id": "local.clickbot",
   "name": "ClickBot",
-  "version": "v1.3.0",
+  "version": "v1.4.0",
   "developer": "local",
-  "description": "Nagrywanie i odtwarzanie macro z dzwiekami klikania.",
+  "description": "Nagrywanie i odtwarzanie macro.",
   "settings": {
-    "click-sounds": {
-      "type": "bool",
-      "name": "Dzwieki klikania",
-      "default": true
-    },
     "key-menu": {
       "type": "keybind",
       "name": "Menu",
@@ -34,11 +29,6 @@
       "type": "keybind",
       "name": "Stop",
       "default": "F9"
-    },
-    "key-clicks": {
-      "type": "keybind",
-      "name": "Dzwieki wl/wyl",
-      "default": "F10"
     }
   }
 }
