@@ -327,6 +327,11 @@ protected:
     TextInput* m_input = nullptr;
 
     CCLabelBMFont* m_sounds = nullptr;
+    std::vector<std::string> m_names;
+    std::vector<CCLabelBMFont*> m_rows;
+    std::string m_shown; // tekst wpisany do pola przez liste
+    int m_page = 0;
+    static constexpr int PER_PAGE = 4;
 
     // wiersz-przycisk w kolumnie
     CCLabelBMFont* addRow(char const* text, float x, float y, SEL_MenuHandler cb) {
@@ -364,11 +369,17 @@ protected:
         addColumn("Opcje", 345.f);
 
         m_input = TextInput::create(115.f, "nazwa");
-        m_input->setString(g_name);
-        m_mainLayer->addChildAtPosition(m_input, Anchor::BottomLeft, { 75.f, 145.f });
-        addRow("< Poprzednie", 75.f, 110.f, menu_selector(BotMenu::onPrev));
-        addRow("Nastepne >", 75.f, 80.f, menu_selector(BotMenu::onNext));
-        addRow("Folder makr", 75.f, 50.f, menu_selector(BotMenu::onFolder));
+        showName();
+        m_mainLayer->addChildAtPosition(m_input, Anchor::BottomLeft, { 75.f, 152.f });
+        addRow("<", 25.f, 32.f, menu_selector(BotMenu::onPrev));
+        addRow("Folder", 75.f, 32.f, menu_selector(BotMenu::onFolder));
+        addRow(">", 125.f, 32.f, menu_selector(BotMenu::onNext));
+
+        // otwieramy strone z wybranym macro
+        auto names = listMacros();
+        auto it = std::find(names.begin(), names.end(), g_name);
+        if (it != names.end()) m_page = (it - names.begin()) / PER_PAGE;
+        refreshList();
 
         addRow("Nagraj", 210.f, 145.f, menu_selector(BotMenu::onRecord));
         addRow("Odtworz", 210.f, 110.f, menu_selector(BotMenu::onPlay));
@@ -387,24 +398,49 @@ protected:
         std::string clean;
         for (unsigned char c : raw)
             if (std::isalnum(c) || c == '_' || c == '-') clean += c;
-        if (!clean.empty() && clean != g_name) {
+        if (raw != m_shown && !clean.empty() && clean != g_name) {
             if (g_mode == Mode::Record) save();
             g_mode = Mode::Off;
             g_name = clean;
         }
     }
 
-    void step(int dir) {
-        readName();
-        auto names = listMacros();
-        if (names.empty()) return say("Brak zapisanych makr");
-        int n = names.size();
-        auto it = std::find(names.begin(), names.end(), g_name);
-        int i = it == names.end() ? 0 : (it - names.begin() + dir + n) % n;
+    void showName() {
+        m_input->setString(g_name);
+        m_shown = std::string{ m_input->getString() };
+    }
+
+    void refreshList() {
+        for (auto row : m_rows) row->getParent()->removeFromParent();
+        m_rows.clear();
+        m_names = listMacros();
+        int pages = std::max(1, (static_cast<int>(m_names.size()) + PER_PAGE - 1) / PER_PAGE);
+        m_page = (m_page + pages) % pages;
+        int first = m_page * PER_PAGE;
+        for (int k = 0; k < PER_PAGE && first + k < static_cast<int>(m_names.size()); k++) {
+            auto row = addRow(m_names[first + k].c_str(), 75.f, 122.f - k * 22.f, menu_selector(BotMenu::onPick));
+            m_rows.push_back(row);
+            row->limitLabelWidth(115.f, 0.4f, 0.15f);
+            row->getParent()->setTag(first + k);
+        }
+        markSelected();
+    }
+
+    void markSelected() {
+        for (auto row : m_rows) {
+            bool on = m_names[row->getParent()->getTag()] == g_name;
+            row->setColor(on ? ccc3(190, 140, 255) : ccc3(255, 255, 255));
+        }
+    }
+
+    void onPick(CCObject* sender) {
+        int index = static_cast<CCNode*>(sender)->getTag();
+        if (index < 0 || index >= static_cast<int>(m_names.size())) return;
         if (g_mode == Mode::Record) save();
         g_mode = Mode::Off;
-        g_name = names[i];
-        m_input->setString(g_name);
+        g_name = m_names[index];
+        showName();
+        markSelected();
     }
 
     void run(Mode mode) {
@@ -413,8 +449,8 @@ protected:
         startMode(mode);
     }
 
-    void onPrev(CCObject*) { step(-1); }
-    void onNext(CCObject*) { step(1); }
+    void onPrev(CCObject*) { m_page--; refreshList(); }
+    void onNext(CCObject*) { m_page++; refreshList(); }
     void onRecord(CCObject*) { run(Mode::Record); }
     void onPlay(CCObject*) { run(Mode::Play); }
     void onStop(CCObject*) { stopBot(); }
@@ -426,13 +462,14 @@ protected:
     }
     void onDelete(CCObject*) {
         readName();
-        createQuickPopup("Usun", "Usunac macro " + g_name + "?", "Nie", "Tak", [](auto, bool yes) {
+        createQuickPopup("Usun", "Usunac macro " + g_name + "?", "Nie", "Tak", [menu = Ref<BotMenu>(this)](auto, bool yes) {
             if (!yes) return;
             std::error_code ec;
             g_mode = Mode::Off;
             std::filesystem::remove(macroPath(), ec);
             std::filesystem::remove(macroDir() / (g_name + ".gdr2"), ec);
             std::filesystem::remove(macroDir() / (g_name + ".gdr"), ec);
+            menu->refreshList();
             say("Usunieto " + g_name);
         });
     }
