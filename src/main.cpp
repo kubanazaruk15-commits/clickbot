@@ -250,6 +250,9 @@ class $modify(BotLayer, GJBaseGameLayer) {
                 g_injecting = true;
                 this->handleButton(i.down, i.button, i.p1);
                 g_injecting = false;
+                // klawisz dla licznika CPS, gra go ignoruje przy odtwarzaniu
+                auto key = i.button == 2 ? KEY_A : i.button == 3 ? KEY_D : KEY_Space;
+                CCDirector::get()->getKeyboardDispatcher()->dispatchKeyboardMSG(key, i.down, false, 0.0);
             }
         }
         GJBaseGameLayer::processCommands(dt, halfTick, lastTick);
