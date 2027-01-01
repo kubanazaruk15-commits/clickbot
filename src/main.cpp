@@ -394,6 +394,19 @@ protected:
         return true;
     }
 
+    // bierze nazwe z pola, zostawia tylko bezpieczne znaki
+    void readName() {
+        std::string raw{ m_input->getString() };
+        std::string clean;
+        for (unsigned char c : raw)
+            if (std::isalnum(c) || c == '_' || c == '-') clean += c;
+        if (raw != m_shown && !clean.empty() && clean != g_name) {
+            if (g_mode == Mode::Record) save();
+            g_mode = Mode::Off;
+            g_name = clean;
+        }
+    }
+
     void showName() {
         m_input->setString(g_name);
         m_shown = std::string{ m_input->getString() };
