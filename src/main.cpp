@@ -26,6 +26,7 @@ static Mode g_mode = Mode::Off;
 static size_t g_next = 0;
 static bool g_injecting = false;
 static bool g_resetting = false;
+static int g_offset = 0; // klatka macra, od ktorej zaczyna startpos
 static bool g_imported = false; // macro z innego bota
 static std::string g_name = "macro1";
 
@@ -231,7 +232,7 @@ class $modify(BotLayer, GJBaseGameLayer) {
 
     // obce boty licza klatki od czasu poziomu (240 na sekunde)
     int playTick() {
-        if (g_imported) return static_cast<int>(m_gameState.m_levelTime * 240.0 + 0.5) + 1;
+        if (g_imported) return static_cast<int>(m_gameState.m_levelTime * 240.0 + 0.5) + 1 + g_offset;
         return static_cast<int>(m_gameState.m_currentProgress);
     }
 
@@ -265,14 +266,34 @@ class $modify(PlayLayer) {
         g_resetting = true;
         PlayLayer::resetLevel();
         g_resetting = false;
+        g_offset = 0;
+        if (g_mode == Mode::Play && g_imported && m_player1 && m_player1->getPositionX() > 5.f) {
+            // startpos: szukamy pierwszej klatki, w ktorej macro jest w tym miejscu
+            float x = m_player1->getPositionX();
+            int best = 0;
+            for (auto const& [frame, fix] : g_fixes)
+                if (fix.x >= x && (!best || frame < best)) best = frame;
+            if (best) g_offset = best - 1 - static_cast<int>(m_gameState.m_levelTime * 240.0 + 0.5);
+        }
         int now = g_mode == Mode::Play && g_imported
-            ? static_cast<int>(m_gameState.m_levelTime * 240.0 + 0.5)
+            ? static_cast<int>(m_gameState.m_levelTime * 240.0 + 0.5) + g_offset
             : static_cast<int>(m_gameState.m_currentProgress);
         // tryb praktyki: kasujemy wszystko po checkpoincie
         if (g_mode == Mode::Record)
             std::erase_if(g_inputs, [now](Input const& i) { return i.tick >= now; });
         g_next = 0;
-        while (g_next < g_inputs.size() && g_inputs[g_next].tick < now) g_next++;
+        bool held[2] = { false, false };
+        while (g_next < g_inputs.size() && g_inputs[g_next].tick < now) {
+            auto const& i = g_inputs[g_next++];
+            if (i.button == 1) held[i.p1 ? 0 : 1] = i.down;
+        }
+        // jesli w tym miejscu przycisk byl trzymany, wciskamy go
+        if (g_mode == Mode::Play && g_offset > 0) {
+            g_injecting = true;
+            if (held[0]) this->handleButton(true, 1, true);
+            if (held[1]) this->handleButton(true, 1, false);
+            g_injecting = false;
+        }
     }
 
     void levelComplete() {
