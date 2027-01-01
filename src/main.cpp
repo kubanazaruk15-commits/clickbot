@@ -284,3 +284,187 @@ class $modify(PlayLayer) {
         PlayLayer::onQuit();
     }
 };
+
+static void say(std::string const& text) {
+    Notification::create(text)->show();
+}
+
+static void startMode(Mode mode) {
+    auto pl = PlayLayer::get();
+    if (!pl) return say("Najpierw wejdz na poziom");
+    if (g_mode == Mode::Record) save();
+    g_mode = Mode::Off;
+    if (mode == Mode::Play) {
+        load();
+        if (g_inputs.empty()) return say("Macro " + g_name + " jest puste");
+    } else {
+        g_inputs.clear();
+    }
+    if (auto pause = CCDirector::get()->getRunningScene()->getChildByType<PauseLayer>(0))
+        pause->onResume(nullptr);
+    g_mode = mode;
+    g_next = 0;
+    pl->resetLevelFromStart();
+    if (mode == Mode::Record) say("Nagrywanie: " + g_name);
+}
+
+static void stopBot() {
+    if (g_mode == Mode::Record) save();
+    g_mode = Mode::Off;
+}
+
+static void toggleClicks() {
+    bool on = !Mod::get()->getSettingValue<bool>("click-sounds");
+    Mod::get()->setSettingValue("click-sounds", on);
+    say(on ? "Dzwieki: WL" : "Dzwieki: WYL");
+}
+
+class BotMenu : public Popup {
+protected:
+    TextInput* m_input = nullptr;
+
+    CCLabelBMFont* m_sounds = nullptr;
+
+    // wiersz-przycisk w kolumnie
+    CCLabelBMFont* addRow(char const* text, float x, float y, SEL_MenuHandler cb) {
+        auto label = CCLabelBMFont::create(text, "bigFont.fnt");
+        label->setScale(0.4f);
+        auto btn = CCMenuItemSpriteExtra::create(label, this, cb);
+        m_buttonMenu->addChildAtPosition(btn, Anchor::BottomLeft, { x, y });
+        return label;
+    }
+
+    void addColumn(char const* title, float x) {
+        auto body = CCLayerColor::create(ccc4(18, 18, 22, 235), 130.f, 180.f);
+        body->setPosition({ x - 65.f, 15.f });
+        m_mainLayer->addChild(body, -1);
+        auto bar = CCLayerColor::create(ccc4(110, 60, 220, 255), 130.f, 24.f);
+        bar->setPosition({ x - 65.f, 171.f });
+        m_mainLayer->addChild(bar, -1);
+        auto label = CCLabelBMFont::create(title, "bigFont.fnt");
+        label->setScale(0.45f);
+        label->setPosition({ x, 183.f });
+        m_mainLayer->addChild(label);
+    }
+
+    void updateSounds() {
+        bool on = Mod::get()->getSettingValue<bool>("click-sounds");
+        m_sounds->setString(on ? "Dzwieki: WL" : "Dzwieki: WYL");
+        m_sounds->setColor(on ? ccc3(120, 255, 140) : ccc3(255, 120, 120));
+    }
+
+    bool init() {
+        if (!Popup::init(420.f, 220.f)) return false;
+        m_bgSprite->setVisible(false);
+        addColumn("Macro", 75.f);
+        addColumn("Bot", 210.f);
+        addColumn("Opcje", 345.f);
+
+        m_input = TextInput::create(115.f, "nazwa");
+        m_input->setString(g_name);
+        m_mainLayer->addChildAtPosition(m_input, Anchor::BottomLeft, { 75.f, 145.f });
+        addRow("< Poprzednie", 75.f, 110.f, menu_selector(BotMenu::onPrev));
+        addRow("Nastepne >", 75.f, 80.f, menu_selector(BotMenu::onNext));
+        addRow("Folder makr", 75.f, 50.f, menu_selector(BotMenu::onFolder));
+
+        addRow("Nagraj", 210.f, 145.f, menu_selector(BotMenu::onRecord));
+        addRow("Odtworz", 210.f, 110.f, menu_selector(BotMenu::onPlay));
+        addRow("Stop", 210.f, 80.f, menu_selector(BotMenu::onStop));
+        addRow("Usun", 210.f, 50.f, menu_selector(BotMenu::onDelete));
+
+        m_sounds = addRow("Dzwieki", 345.f, 145.f, menu_selector(BotMenu::onSounds));
+        addRow("Klawisze", 345.f, 110.f, menu_selector(BotMenu::onKeys));
+        updateSounds();
+        return true;
+    }
+
+    // bierze nazwe z pola, zostawia tylko bezpieczne znaki
+    void readName() {
+        std::string raw{ m_input->getString() };
+        std::string clean;
+        for (unsigned char c : raw)
+            if (std::isalnum(c) || c == '_' || c == '-') clean += c;
+        if (!clean.empty() && clean != g_name) {
+            if (g_mode == Mode::Record) save();
+            g_mode = Mode::Off;
+            g_name = clean;
+        }
+    }
+
+    void step(int dir) {
+        readName();
+        auto names = listMacros();
+        if (names.empty()) return say("Brak zapisanych makr");
+        int n = names.size();
+        auto it = std::find(names.begin(), names.end(), g_name);
+        int i = it == names.end() ? 0 : (it - names.begin() + dir + n) % n;
+        if (g_mode == Mode::Record) save();
+        g_mode = Mode::Off;
+        g_name = names[i];
+        m_input->setString(g_name);
+    }
+
+    void run(Mode mode) {
+        readName();
+        this->onClose(nullptr);
+        startMode(mode);
+    }
+
+    void onPrev(CCObject*) { step(-1); }
+    void onNext(CCObject*) { step(1); }
+    void onRecord(CCObject*) { run(Mode::Record); }
+    void onPlay(CCObject*) { run(Mode::Play); }
+    void onStop(CCObject*) { stopBot(); }
+    void onSounds(CCObject*) { toggleClicks(); updateSounds(); }
+    void onKeys(CCObject*) { openSettingsPopup(Mod::get()); }
+    void onFolder(CCObject*) {
+        macroDir();
+        utils::file::openFolder(Mod::get()->getSaveDir() / "macros");
+    }
+    void onDelete(CCObject*) {
+        readName();
+        createQuickPopup("Usun", "Usunac macro " + g_name + "?", "Nie", "Tak", [](auto, bool yes) {
+            if (!yes) return;
+            std::error_code ec;
+            g_mode = Mode::Off;
+            std::filesystem::remove(macroPath(), ec);
+            std::filesystem::remove(macroDir() / (g_name + ".gdr2"), ec);
+            std::filesystem::remove(macroDir() / (g_name + ".gdr"), ec);
+            say("Usunieto " + g_name);
+        });
+    }
+
+public:
+    static void toggle() {
+        auto scene = CCDirector::get()->getRunningScene();
+        if (auto old = static_cast<BotMenu*>(scene->getChildByID("clickbot-menu"))) {
+            old->onClose(nullptr);
+            return;
+        }
+        // w trakcie gry najpierw pauza, zeby byl kursor
+        auto pl = PlayLayer::get();
+        if (pl && !pl->m_isPaused) pl->pauseGame(false);
+        auto menu = new BotMenu();
+        if (menu->init()) {
+            menu->autorelease();
+            menu->setID("clickbot-menu");
+            menu->show();
+        } else {
+            delete menu;
+        }
+    }
+};
+
+static void bindKey(char const* setting, void (*action)()) {
+    listenForKeybindSettingPresses(setting, [action](Keybind const&, bool down, bool repeat, double) {
+        if (down && !repeat) action();
+    });
+}
+
+$on_mod(Loaded) {
+    bindKey("key-menu", [] { BotMenu::toggle(); });
+    bindKey("key-record", [] { if (PlayLayer::get()) startMode(Mode::Record); });
+    bindKey("key-play", [] { if (PlayLayer::get()) startMode(Mode::Play); });
+    bindKey("key-stop", [] { if (PlayLayer::get()) stopBot(); });
+    bindKey("key-clicks", [] { toggleClicks(); });
+}
