@@ -26,6 +26,7 @@ static Mode g_mode = Mode::Off;
 static size_t g_next = 0;
 static bool g_injecting = false;
 static bool g_resetting = false;
+static bool g_findStart = false;
 static int g_offset = 0; // klatka macra, od ktorej zaczyna startpos
 static bool g_imported = false; // macro z innego bota
 static std::string g_name = "macro1";
@@ -208,13 +209,6 @@ static void load() {
     while (in >> i.tick >> i.button >> i.down >> i.p1) g_inputs.push_back(i);
 }
 
-static void playClick(bool down) {
-    if (!Mod::get()->getSettingValue<bool>("click-sounds")) return;
-    auto file = Mod::get()->getConfigDir() / (down ? "click.wav" : "release.wav");
-    if (file.exists())
-        FMODAudioEngine::sharedEngine()->playEffect(file.string());
-}
-
 class $modify(BotLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool p1) {
         auto pl = PlayLayer::get();
@@ -227,7 +221,6 @@ class $modify(BotLayer, GJBaseGameLayer) {
 
         if (g_mode == Mode::Record)
             g_inputs.push_back({ static_cast<int>(m_gameState.m_currentProgress), button, down, p1 });
-        if (button == 1) playClick(down);
     }
 
     // obce boty licza klatki od czasu poziomu (240 na sekunde)
@@ -236,9 +229,36 @@ class $modify(BotLayer, GJBaseGameLayer) {
         return static_cast<int>(m_gameState.m_currentProgress);
     }
 
+    // ustawia macro na miejsce, z ktorego startujemy (startpos)
+    void findStart(PlayLayer* pl) {
+        g_findStart = false;
+        if (g_imported && m_player1 && m_player1->getPositionX() > 5.f) {
+            float x = m_player1->getPositionX();
+            int best = 0;
+            for (auto const& [frame, fix] : g_fixes)
+                if (fix.x >= x && (!best || frame < best)) best = frame;
+            // bez zapisanych pozycji pytamy gre o czas w tym miejscu
+            if (!best)
+                best = static_cast<int>(pl->timeForPos(m_player1->getPosition(), 0, 0, false, 0) * 240.f + 0.5f) + 1;
+            g_offset = best - 1 - static_cast<int>(m_gameState.m_levelTime * 240.0 + 0.5);
+        }
+        int now = this->playTick();
+        if (g_imported) now--;
+        bool held[2] = { false, false };
+        while (g_next < g_inputs.size() && g_inputs[g_next].tick < now) {
+            auto const& i = g_inputs[g_next++];
+            if (i.button == 1) held[i.p1 ? 0 : 1] = i.down;
+        }
+        g_injecting = true;
+        if (held[0]) this->handleButton(true, 1, true);
+        if (held[1]) this->handleButton(true, 1, false);
+        g_injecting = false;
+    }
+
     void processCommands(float dt, bool halfTick, bool lastTick) {
         auto pl = PlayLayer::get();
         if (g_mode == Mode::Play && pl && static_cast<GJBaseGameLayer*>(pl) == this) {
+            if (g_findStart) this->findStart(pl);
             if (g_imported && m_player1) {
                 auto fix = g_fixes.find(this->playTick());
                 if (fix != g_fixes.end()) {
@@ -266,34 +286,13 @@ class $modify(PlayLayer) {
         g_resetting = true;
         PlayLayer::resetLevel();
         g_resetting = false;
-        g_offset = 0;
-        if (g_mode == Mode::Play && g_imported && m_player1 && m_player1->getPositionX() > 5.f) {
-            // startpos: szukamy pierwszej klatki, w ktorej macro jest w tym miejscu
-            float x = m_player1->getPositionX();
-            int best = 0;
-            for (auto const& [frame, fix] : g_fixes)
-                if (fix.x >= x && (!best || frame < best)) best = frame;
-            if (best) g_offset = best - 1 - static_cast<int>(m_gameState.m_levelTime * 240.0 + 0.5);
-        }
-        int now = g_mode == Mode::Play && g_imported
-            ? static_cast<int>(m_gameState.m_levelTime * 240.0 + 0.5) + g_offset
-            : static_cast<int>(m_gameState.m_currentProgress);
+        int now = static_cast<int>(m_gameState.m_currentProgress);
         // tryb praktyki: kasujemy wszystko po checkpoincie
         if (g_mode == Mode::Record)
             std::erase_if(g_inputs, [now](Input const& i) { return i.tick >= now; });
         g_next = 0;
-        bool held[2] = { false, false };
-        while (g_next < g_inputs.size() && g_inputs[g_next].tick < now) {
-            auto const& i = g_inputs[g_next++];
-            if (i.button == 1) held[i.p1 ? 0 : 1] = i.down;
-        }
-        // jesli w tym miejscu przycisk byl trzymany, wciskamy go
-        if (g_mode == Mode::Play && g_offset > 0) {
-            g_injecting = true;
-            if (held[0]) this->handleButton(true, 1, true);
-            if (held[1]) this->handleButton(true, 1, false);
-            g_injecting = false;
-        }
+        g_offset = 0;
+        g_findStart = g_mode == Mode::Play;
     }
 
     void levelComplete() {
@@ -337,93 +336,62 @@ static void stopBot() {
     g_mode = Mode::Off;
 }
 
-static void toggleClicks() {
-    bool on = !Mod::get()->getSettingValue<bool>("click-sounds");
-    Mod::get()->setSettingValue("click-sounds", on);
-    say(on ? "Dzwieki: WL" : "Dzwieki: WYL");
-}
-
 class BotMenu : public Popup {
 protected:
     TextInput* m_input = nullptr;
 
-    CCLabelBMFont* m_sounds = nullptr;
     std::vector<std::string> m_names;
     std::vector<CCLabelBMFont*> m_rows;
     std::string m_shown; // tekst wpisany do pola przez liste
+    CCLabelBMFont* m_pageLabel = nullptr;
     int m_page = 0;
-    static constexpr int PER_PAGE = 4;
+    static constexpr int PER_PAGE = 6;
 
-    // wiersz-przycisk w kolumnie
     CCLabelBMFont* addRow(char const* text, float x, float y, SEL_MenuHandler cb) {
         auto label = CCLabelBMFont::create(text, "bigFont.fnt");
-        label->setScale(0.4f);
+        label->setScale(0.5f);
         auto btn = CCMenuItemSpriteExtra::create(label, this, cb);
         m_buttonMenu->addChildAtPosition(btn, Anchor::BottomLeft, { x, y });
         return label;
     }
 
-    void addColumn(char const* title, float x) {
-        auto body = CCLayerColor::create(ccc4(18, 18, 22, 235), 130.f, 180.f);
-        body->setPosition({ x - 65.f, 15.f });
-        m_mainLayer->addChild(body, -1);
-        auto bar = CCLayerColor::create(ccc4(110, 60, 220, 255), 130.f, 24.f);
-        bar->setPosition({ x - 65.f, 171.f });
-        m_mainLayer->addChild(bar, -1);
-        auto label = CCLabelBMFont::create(title, "bigFont.fnt");
-        label->setScale(0.45f);
-        label->setPosition({ x, 183.f });
-        m_mainLayer->addChild(label);
-    }
-
-    void updateSounds() {
-        bool on = Mod::get()->getSettingValue<bool>("click-sounds");
-        m_sounds->setString(on ? "Dzwieki: WL" : "Dzwieki: WYL");
-        m_sounds->setColor(on ? ccc3(120, 255, 140) : ccc3(255, 120, 120));
+    void addBig(char const* text, char const* texture, float x, float y, int width, SEL_MenuHandler cb) {
+        auto spr = ButtonSprite::create(text, width, true, "bigFont.fnt", texture, 30.f, 0.7f);
+        auto btn = CCMenuItemSpriteExtra::create(spr, this, cb);
+        m_buttonMenu->addChildAtPosition(btn, Anchor::BottomLeft, { x, y });
     }
 
     bool init() {
-        if (!Popup::init(420.f, 220.f)) return false;
-        m_bgSprite->setVisible(false);
-        addColumn("Macro", 75.f);
-        addColumn("Bot", 210.f);
-        addColumn("Opcje", 345.f);
+        if (!Popup::init(400.f, 260.f)) return false;
+        this->setTitle("ClickBot");
 
-        m_input = TextInput::create(115.f, "nazwa");
+        // lewa strona: lista makr
+        auto box = CCLayerColor::create(ccc4(0, 0, 0, 120), 190.f, 156.f);
+        box->setPosition({ 15.f, 43.f });
+        m_mainLayer->addChild(box);
+        m_input = TextInput::create(190.f, "nazwa macro");
         showName();
-        m_mainLayer->addChildAtPosition(m_input, Anchor::BottomLeft, { 75.f, 152.f });
-        addRow("<", 25.f, 32.f, menu_selector(BotMenu::onPrev));
-        addRow("Folder", 75.f, 32.f, menu_selector(BotMenu::onFolder));
-        addRow(">", 125.f, 32.f, menu_selector(BotMenu::onNext));
+        m_mainLayer->addChildAtPosition(m_input, Anchor::BottomLeft, { 110.f, 217.f });
+        addRow("<", 35.f, 23.f, menu_selector(BotMenu::onPrev));
+        addRow(">", 185.f, 23.f, menu_selector(BotMenu::onNext));
+        m_pageLabel = CCLabelBMFont::create("1/1", "goldFont.fnt");
+        m_pageLabel->setScale(0.5f);
+        m_pageLabel->setPosition({ 110.f, 23.f });
+        m_mainLayer->addChild(m_pageLabel);
 
-        // otwieramy strone z wybranym macro
+        // prawa strona: duze przyciski
+        addBig("Odtworz", "GJ_button_01.png", 305.f, 200.f, 140, menu_selector(BotMenu::onPlay));
+        addBig("Nagraj", "GJ_button_06.png", 305.f, 157.f, 140, menu_selector(BotMenu::onRecord));
+        addBig("Stop", "GJ_button_04.png", 305.f, 114.f, 140, menu_selector(BotMenu::onStop));
+        addBig("Folder", "GJ_button_02.png", 305.f, 71.f, 140, menu_selector(BotMenu::onFolder));
+        addBig("Usun", "GJ_button_05.png", 265.f, 28.f, 55, menu_selector(BotMenu::onDelete));
+        addBig("Klawisze", "GJ_button_05.png", 345.f, 28.f, 70, menu_selector(BotMenu::onKeys));
+
         auto names = listMacros();
         auto it = std::find(names.begin(), names.end(), g_name);
         if (it != names.end()) m_page = (it - names.begin()) / PER_PAGE;
         refreshList();
-
-        addRow("Nagraj", 210.f, 145.f, menu_selector(BotMenu::onRecord));
-        addRow("Odtworz", 210.f, 110.f, menu_selector(BotMenu::onPlay));
-        addRow("Stop", 210.f, 80.f, menu_selector(BotMenu::onStop));
-        addRow("Usun", 210.f, 50.f, menu_selector(BotMenu::onDelete));
-
-        m_sounds = addRow("Dzwieki", 345.f, 145.f, menu_selector(BotMenu::onSounds));
-        addRow("Klawisze", 345.f, 110.f, menu_selector(BotMenu::onKeys));
-        updateSounds();
         return true;
-    }
-
-    // bierze nazwe z pola, zostawia tylko bezpieczne znaki
-    void readName() {
-        std::string raw{ m_input->getString() };
-        std::string clean;
-        for (unsigned char c : raw)
-            if (std::isalnum(c) || c == '_' || c == '-') clean += c;
-        if (raw != m_shown && !clean.empty() && clean != g_name) {
-            if (g_mode == Mode::Record) save();
-            g_mode = Mode::Off;
-            g_name = clean;
-        }
     }
 
     void showName() {
@@ -439,18 +407,19 @@ protected:
         m_page = (m_page + pages) % pages;
         int first = m_page * PER_PAGE;
         for (int k = 0; k < PER_PAGE && first + k < static_cast<int>(m_names.size()); k++) {
-            auto row = addRow(m_names[first + k].c_str(), 75.f, 122.f - k * 22.f, menu_selector(BotMenu::onPick));
+            auto row = addRow(m_names[first + k].c_str(), 110.f, 186.f - k * 25.f, menu_selector(BotMenu::onPick));
             m_rows.push_back(row);
-            row->limitLabelWidth(115.f, 0.4f, 0.15f);
+            row->limitLabelWidth(175.f, 0.5f, 0.15f);
             row->getParent()->setTag(first + k);
         }
+        m_pageLabel->setString(fmt::format("{}/{}", m_page + 1, pages).c_str());
         markSelected();
     }
 
     void markSelected() {
         for (auto row : m_rows) {
             bool on = m_names[row->getParent()->getTag()] == g_name;
-            row->setColor(on ? ccc3(190, 140, 255) : ccc3(255, 255, 255));
+            row->setColor(on ? ccc3(100, 255, 120) : ccc3(255, 255, 255));
         }
     }
 
@@ -475,7 +444,6 @@ protected:
     void onRecord(CCObject*) { run(Mode::Record); }
     void onPlay(CCObject*) { run(Mode::Play); }
     void onStop(CCObject*) { stopBot(); }
-    void onSounds(CCObject*) { toggleClicks(); updateSounds(); }
     void onKeys(CCObject*) { openSettingsPopup(Mod::get()); }
     void onFolder(CCObject*) {
         macroDir();
@@ -527,5 +495,4 @@ $on_mod(Loaded) {
     bindKey("key-record", [] { if (PlayLayer::get()) startMode(Mode::Record); });
     bindKey("key-play", [] { if (PlayLayer::get()) startMode(Mode::Play); });
     bindKey("key-stop", [] { if (PlayLayer::get()) stopBot(); });
-    bindKey("key-clicks", [] { toggleClicks(); });
 }
